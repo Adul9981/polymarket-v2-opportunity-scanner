@@ -56,6 +56,39 @@ def recent_intel_dates(date: str, lookback_days: int = 1) -> set[str]:
     }
 
 
+def actual_start_dates(path: Path) -> dict[str, str]:
+    """Read real Beijing match dates so cross-date event slugs do not hide intel."""
+    out: dict[str, str] = {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    for row in data.get("matches", []) if isinstance(data, dict) else []:
+        if not isinstance(row, dict) or not row.get("id") or not row.get("start_time"):
+            continue
+        try:
+            started = datetime.datetime.fromisoformat(
+                str(row["start_time"]).replace("Z", "+00:00")
+            ).astimezone(datetime.timezone(datetime.timedelta(hours=8)))
+        except ValueError:
+            continue
+        out[str(row["id"])] = started.date().isoformat()
+    root = path.parent.parent if path.parent.name == "data" else path.parent
+    state_dir = root / "runtime" / "vps_intel"
+    for state_path in state_dir.glob("*.json"):
+        if "_g" in state_path.stem or state_path.stem.endswith("_intel"):
+            continue
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        match_id = str(state.get("match") or state_path.stem)
+        play_date = str(state.get("date") or "")
+        if play_date:
+            out[match_id] = play_date
+    return out
+
+
 def main() -> None:
     import argparse
     ap = argparse.ArgumentParser()
@@ -123,9 +156,13 @@ def main() -> None:
         md = json.loads(MATCHES_JSON.read_text(encoding="utf-8")).get("matches", [])
         site_intel = ROOT / site_dir / "intel"
         recent_dates = recent_intel_dates(date)
+        start_dates = actual_start_dates(TODAY_JSON.parent.parent / "data" / "matches_today.json")
         for m in md:
             teams = m.get("teams", [])
-            if len(teams) != 2 or str(m.get("date") or "") not in recent_dates:
+            effective_date = start_dates.get(
+                str(m.get("id") or ""), str(m.get("date") or "")
+            )
+            if len(teams) != 2 or effective_date not in recent_dates:
                 continue
             link = ""
             for rep in m.get("reports", []) or []:

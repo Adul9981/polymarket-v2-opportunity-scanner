@@ -108,6 +108,44 @@ def recent_intel_dates(date: str, lookback_days: int = 1) -> set[str]:
     }
 
 
+def actual_start_dates(path: Path) -> dict[str, str]:
+    """Map match ids to their real Beijing start date.
+
+    Event slugs occasionally use the organizer's local date (for example an
+    event ending in ``-2026-11-27`` while its Polymarket ``gameStartTime`` is
+    ``2026-11-28``). The site's play-day grouping must use the real start time.
+    """
+    out: dict[str, str] = {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    rows = data.get("matches", []) if isinstance(data, dict) else []
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        out[str(row["id"])] = bj_date_of(
+            str(row.get("start_time") or ""),
+            str(row.get("event_slug") or row.get("id") or ""),
+        )
+    # Historical event slugs may use the organizer's date. The pipeline state
+    # carries the actual play date and fills that gap after matches_today rolls.
+    root = path.parent.parent if path.parent.name == "data" else path.parent
+    state_dir = root / "runtime" / "vps_intel"
+    for state_path in state_dir.glob("*.json"):
+        if "_g" in state_path.stem or state_path.stem.endswith("_intel"):
+            continue
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        match_id = str(state.get("match") or state_path.stem)
+        play_date = str(state.get("date") or "")
+        if play_date:
+            out[match_id] = play_date
+    return out
+
+
 def split_teams(title: str) -> tuple[str, str] | None:
     """从标题拆出对阵双方（容忍 'LoL:'/'Counter-Strike:' 前缀与
     '(BO5)'/' - LPL Playoffs' 后缀）。模块级便于回归测试。"""
@@ -807,9 +845,12 @@ def main() -> None:
 
     # 今日情报区：今天已产出情报的比赛（有情报页）
     detail_rows = ""
+    start_dates = actual_start_dates(Path("data/matches_today.json"))
+    recent_dates = recent_intel_dates(args.date)
     today_md = [
         m for m in md_list
-        if str(m.get("date") or "") in recent_intel_dates(args.date)
+        if start_dates.get(str(m.get("id") or ""), str(m.get("date") or ""))
+        in recent_dates
     ]
     for m in today_md:
         teams = m.get("teams", [])

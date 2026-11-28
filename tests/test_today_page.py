@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from update_site_today import recent_intel_dates, resolve_schedule_teams, split_teams
+from update_site_today import actual_start_dates, recent_intel_dates, resolve_schedule_teams, split_teams
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / ".danmu_intel_site"
@@ -155,3 +155,29 @@ def test_provider_aliases_use_current_polymarket_names() -> None:
     assert resolve_schedule_teams({"teams": ["Imperial", "PARIVISION"]}, schedule, "2026-11-29") == [
         "Imperial", "PVISION",
     ]
+
+
+def test_actual_start_dates_override_cross_date_event_slug(tmp_path: Path) -> None:
+    source = tmp_path / "matches_today.json"
+    state = tmp_path / "runtime" / "vps_intel"
+    state.mkdir(parents=True)
+    source.write_text(
+        json.dumps({
+            "matches": [{
+                "id": "cs2-fut-fly-2026-11-27",
+                "start_time": "2026-11-28T04:00:00+00:00",
+            }]
+        }),
+        encoding="utf-8",
+    )
+    (state / "cs2-old-slug-2026-11-27.json").write_text(
+        json.dumps({
+            "match": "cs2-old-slug-2026-11-27",
+            "date": "2026-11-28",
+        }),
+        encoding="utf-8",
+    )
+    assert actual_start_dates(source) == {
+        "cs2-fut-fly-2026-11-27": "2026-11-28",
+        "cs2-old-slug-2026-11-27": "2026-11-28",
+    }
