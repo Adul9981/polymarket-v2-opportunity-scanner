@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import html
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -120,13 +121,20 @@ def _banner(peers: set[str], phases: set[str]) -> str:
 
 def inject_banner(path: Path, peers: set[str], phases: set[str]) -> bool:
     text = path.read_text(encoding="utf-8", errors="ignore")
-    if BANNER_MARKER in text:
+    # Remove an older bottom-of-page banner before relocating the alert to the
+    # first screen. This also keeps repeated audit runs idempotent.
+    cleaned = re.sub(
+        r'\n?<div data-quality="data-quality=shared-source".*?</div>\n?',
+        "\n",
+        text,
+        flags=re.S,
+    )
+    body = re.search(r"<body[^>]*>", cleaned, re.I)
+    if not body:
         return False
-    marker = "</body>"
-    if marker not in text.lower():
+    new = cleaned[:body.end()] + _banner(peers, phases) + cleaned[body.end():]
+    if new == text:
         return False
-    pos = text.lower().rfind(marker)
-    new = text[:pos] + _banner(peers, phases) + text[pos:]
     path.write_text(new, encoding="utf-8")
     return True
 

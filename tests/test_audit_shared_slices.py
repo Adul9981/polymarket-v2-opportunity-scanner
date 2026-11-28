@@ -45,6 +45,6 @@ def test_shared_slices_are_detected_and_banner_is_idempotent(tmp_path: Path) -> 
     assert first["affected_matches"] == 2
     assert len(first["pages_updated"]) == 2
     assert second["pages_updated"] == []
-    assert BANNER_MARKER in (reports / "cs2-a-b-2026-11-28.html").read_text(
-        encoding="utf-8"
-    )
+    page = (reports / "cs2-a-b-2026-11-28.html").read_text(encoding="utf-8")
+    assert BANNER_MARKER in page
+    assert page.index(BANNER_MARKER) < page.index("report")
