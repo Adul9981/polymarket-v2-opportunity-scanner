@@ -44,6 +44,18 @@ def detail_href(row: dict) -> str:
     return f"intel/{href}"
 
 
+def recent_intel_dates(date: str, lookback_days: int = 1) -> set[str]:
+    """Include just-finished cross-midnight matches in the current homepage."""
+    try:
+        current = datetime.date.fromisoformat(str(date))
+    except ValueError:
+        return {str(date)}
+    return {
+        (current - datetime.timedelta(days=offset)).isoformat()
+        for offset in range(max(0, lookback_days) + 1)
+    }
+
+
 def main() -> None:
     import argparse
     ap = argparse.ArgumentParser()
@@ -110,9 +122,10 @@ def main() -> None:
     if MATCHES_JSON.exists():
         md = json.loads(MATCHES_JSON.read_text(encoding="utf-8")).get("matches", [])
         site_intel = ROOT / site_dir / "intel"
+        recent_dates = recent_intel_dates(date)
         for m in md:
             teams = m.get("teams", [])
-            if len(teams) != 2 or m.get("date") != date:
+            if len(teams) != 2 or str(m.get("date") or "") not in recent_dates:
                 continue
             link = ""
             for rep in m.get("reports", []) or []:

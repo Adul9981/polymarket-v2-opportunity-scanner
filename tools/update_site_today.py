@@ -47,6 +47,13 @@ TEAM_ALIASES = {
     "team falcons": "team falcons",
     "vitality": "team vitality",
     "team vitality": "team vitality",
+    "1win": "1win",
+    "the one": "1win",
+    "mongolz": "mongolz",
+    "the mongolz": "mongolz",
+    "themongolz": "mongolz",
+    "parivision": "pvision",
+    "pvision": "pvision",
 }
 
 
@@ -81,6 +88,24 @@ def bj_date_of(start_raw: str, slug: str = "") -> str:
     if m:
         return m.group(1)
     return ""
+
+
+def recent_intel_dates(date: str, lookback_days: int = 1) -> set[str]:
+    """Dates whose finished intel should still appear on the current page.
+
+    Beijing schedules can cross midnight (for example a CS2 match starts late
+    on the previous calendar day and its final report is produced after 00:00).
+    Keep the previous day in the "today intel" section so those reports do not
+    disappear until the next day's matches have started.
+    """
+    try:
+        current = dt_fmt.fromisoformat(str(date)).date()
+    except ValueError:
+        return {str(date)}
+    return {
+        (current - timedelta(days=offset)).isoformat()
+        for offset in range(max(0, lookback_days) + 1)
+    }
 
 
 def split_teams(title: str) -> tuple[str, str] | None:
@@ -166,6 +191,26 @@ def _prematch_key(names: list[str]) -> tuple[str, str]:
 
     left, right = (norm(names[0]), norm(names[1]))
     return (min(left, right), max(left, right))
+
+
+def resolve_schedule_teams(row: dict, schedule_rows: list[dict], date: str) -> list[str] | None:
+    """Map a provider fixture to the current Polymarket display names.
+
+    Provider feeds can lag a roster/team rename (Stake still used ``1win`` and
+    ``PARIVISION`` while Polymarket showed ``THE ONE`` and ``PVISION``). Match
+    by normalized team-pair aliases and show the Polymarket-facing names.
+    """
+    teams = [str(name) for name in row.get("teams") or []]
+    if len(teams) != 2:
+        return None
+    wanted = _prematch_key(teams)
+    for sched in schedule_rows:
+        if bj_date_of(str(sched.get("start_raw") or ""), str(sched.get("slug") or "")) != date:
+            continue
+        current = split_teams(str(sched.get("title") or ""))
+        if current and _prematch_key(list(current)) == wanted:
+            return list(current)
+    return None
 
 
 def load_prematch_index() -> tuple[dict[tuple[str, str], dict], list[dict]]:
@@ -762,7 +807,10 @@ def main() -> None:
 
     # 今日情报区：今天已产出情报的比赛（有情报页）
     detail_rows = ""
-    today_md = [m for m in md_list if m.get("date") == args.date]
+    today_md = [
+        m for m in md_list
+        if str(m.get("date") or "") in recent_intel_dates(args.date)
+    ]
     for m in today_md:
         teams = m.get("teams", [])
         if len(teams) != 2:
@@ -802,7 +850,7 @@ def main() -> None:
     prematch_today.sort(key=lambda r: (r.get("start_ts") or 0, r.get("sport") or ""))
     prematch_rows = ""
     for r in prematch_today:
-        teams = r.get("teams") or []
+        teams = resolve_schedule_teams(r, rows, args.date) or (r.get("teams") or [])
         if len(teams) != 2:
             continue
         winner = (r.get("winner_market") or {}).get("outcomes") or []

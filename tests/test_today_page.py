@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from update_site_today import split_teams
+from update_site_today import recent_intel_dates, resolve_schedule_teams, split_teams
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / ".danmu_intel_site"
@@ -138,3 +138,20 @@ def test_split_teams_handles_polymarket_and_hupu_titles() -> None:
     assert split_teams(
         "Counter-Strike: G2 vs Natus Vincere (BO3) - BLAST Open Porto Group A"
     ) == ("G2", "Natus Vincere")
+
+
+def test_recent_intel_dates_keep_cross_midnight_reports() -> None:
+    assert recent_intel_dates("2026-11-29") == {"2026-11-28", "2026-11-29"}
+
+
+def test_provider_aliases_use_current_polymarket_names() -> None:
+    schedule = [
+        {"title": "Counter-Strike: G2 vs THE ONE (BO3) - PGL Major", "start_raw": "2026-11-29T08:00:00+00:00"},
+        {"title": "Counter-Strike: Imperial vs PVISION (BO3) - PGL Major", "start_raw": "2026-11-29T10:30:00+00:00"},
+    ]
+    assert resolve_schedule_teams({"teams": ["G2 Esports", "1win"]}, schedule, "2026-11-29") == [
+        "G2", "THE ONE",
+    ]
+    assert resolve_schedule_teams({"teams": ["Imperial", "PARIVISION"]}, schedule, "2026-11-29") == [
+        "Imperial", "PVISION",
+    ]
