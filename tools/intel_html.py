@@ -88,11 +88,19 @@ def speed_block(score: str, badges: list[tuple[str, str]], sigs_html: str, act: 
     )
 
 
-def page(title: str, sub: str, sections: list[tuple[str, str, str]], footer: str, extra_html: str = "") -> str:
-    """整页骨架：编号卡片列表 + 页脚（2026-10-24 起不再渲染速览卡，页面只保留选定栏）。
+def page(
+    title: str,
+    sub: str,
+    sections: list[tuple[str, str, str]],
+    footer: str,
+    extra_html: str = "",
+    intro_html: str = "",
+) -> str:
+    """整页骨架：可选速览卡 + 编号卡片列表 + 页脚。
 
     sections 每项为 (编号, 标题, 正文)，可追加第 4 元素 dom_id（给该卡加 id）。
     extra_html：可选，注入 </body> 前的额外片段（如实时轮询 <script>）。
+    intro_html：可选，正文第一屏的速览卡（不属于四段正文）。
     """
     cards = "".join(
         card(it[0], it[1], it[2], dom_id=it[3] if len(it) > 3 else "")
@@ -109,6 +117,7 @@ def page(title: str, sub: str, sections: list[tuple[str, str, str]], footer: str
 <body>
 <div class="wrap">
 
+{intro_html}
 {cards}
 
 <div class="footer">{footer}</div>

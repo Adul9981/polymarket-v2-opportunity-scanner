@@ -84,7 +84,7 @@ def _league_of(slug_id: str) -> str:
 
 def _speed(data: dict) -> str:
     """0 核心情报速览：进度一行 + 关键信息（信号→价值→详 §N）+ 决策落点。"""
-    progress = str(data.get("progress_line") or "进行中 · 结果待官方回填").strip()
+    progress = str(data.get("progress_line") or "节点已生成 · 赛果以官方结算为准").strip()
     signals = data.get("top_signals") or []
     sigs_html = ""
     if isinstance(signals, list):
@@ -112,12 +112,38 @@ def _speed(data: dict) -> str:
             if item:
                 sigs_html += sig(typ, _TAG_COLOR.get(typ, "var(--accent)"), item)
     if not sigs_html:
+        direction = data.get("direction") or {}
+        first = ""
+        for key in ("positive", "negative", "gray_conditional"):
+            values = direction.get(key) or []
+            if values:
+                first = str(values[0]).strip()
+                break
+        consensus = str(direction.get("consensus") or "").strip()
+        if first:
+            meaning = consensus or "仅说明当前弹幕有讨论方向，尚不足以判断赛果"
+            sigs_html = sig(
+                "锚点",
+                "var(--accent)",
+                f"{first} → {meaning}（单源待验证）",
+            )
+        elif consensus:
+            sigs_html = sig(
+                "共识",
+                "var(--purple)",
+                f"{consensus} → 当前只作观察依据，不构成结果判断（单源待验证）",
+            )
+    if not sigs_html:
         # 诚实空态；带「单源待验证」保证 speedcard_consistency 不判 empty/no_value
         sigs_html = sig(
             "共识", "var(--purple)",
             "本节点样本不足 → 意味着暂无可确认信号、观望为主 → 单源待验证",
         )
-    decision = str(data.get("decision") or "待更多信号").strip()
+    decision = str(
+        data.get("decision")
+        or (data.get("direction") or {}).get("consensus")
+        or "待更多信号，暂不据此交易"
+    ).strip()
     return speed_block(progress, [], sigs_html, decision)
 
 
@@ -758,13 +784,18 @@ def render(
         ("3", "方向性情报板", _direction(data)),
         ("4", "灰信号汇总", _gray(data)),
     ]
+    intro = (
+        '<div class="card speed"><h2><span class="no">0</span>核心情报速览</h2>'
+        + _speed(data)
+        + "</div>"
+    )
     footer = (
         "弹幕为低可信度信号需聚合；灰信号只作风险标注非证据；结果待官方确认。"
         "模板渲染 · tools/render_node_page.py"
     )
     # 进行中的 bp/mid 节点注入 60s 实时轮询（绕过 GitHub Pages 10min 缓存）；end 节点冻结。
     extra = situation_poll_script() if gphase in ("bp", "mid") else ""
-    return page(title, sub, sections, footer, extra_html=extra)
+    return page(title, sub, sections, footer, extra_html=extra, intro_html=intro)
 
 
 def main() -> int:

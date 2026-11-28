@@ -16,6 +16,7 @@ from speedcard_consistency import (
     key_items,
     speedcard_items,
 )
+from render_node_page import render
 
 
 def _page(li_items, body_paras):
@@ -84,3 +85,51 @@ def test_value_items_pass():
 def test_items_issues_no_value():
     assert "no_value" in items_issues(["Winner 奇亚娜 10:56 被提及"])
     assert items_issues(["Winner 奇亚娜强抢 → 节奏优势确立，可能主导比赛（单源待验证）"]) == []
+
+
+def test_missing_speedcard_is_inserted_before_first_section() -> None:
+    page = (
+        "<html><body><div class=\"wrap\">"
+        '<div class="card"><h2><span class="no">1</span>BP 锚点</h2>'
+        "<p>G2 连续拿分 → 节奏优势扩大，但仅为本场弹幕单源信号（单源待验证）。</p>"
+        "</div></div></body></html>"
+    )
+    fixed = fix_speedcard(page, use_llm=False)
+    assert "核心情报速览" in fixed
+    assert fixed.index("核心情报速览") < fixed.index("BP 锚点")
+    assert check_page(fixed) == []
+
+
+def test_missing_speedcard_is_inserted_for_full_report_sections() -> None:
+    page = (
+        "<html><body><main>"
+        '<section class="report-section"><h2>1 BP 锚点</h2>'
+        "<p>G2 连续拿分 → 节奏优势扩大，但仅为本场弹幕单源信号（单源待验证）。</p>"
+        "</section></main></body></html>"
+    )
+    fixed = fix_speedcard(page, use_llm=False)
+    assert "<!-- SPEEDCARD:BEGIN -->" in fixed
+    assert "核心情报速览" in fixed
+    assert check_page(fixed) == []
+
+
+def test_node_template_restores_required_speedcard() -> None:
+    html = render(
+        {
+            "direction": {
+                "positive": ["G2 拿下手枪局后连续得分"],
+                "consensus": "G2 防守端更稳",
+            },
+            "decision": "只观察回踩，不追高",
+        },
+        {},
+        teams=["G2", "NIP"],
+        date="2026-11-28",
+        gi=1,
+        gphase="mid",
+        slug_id="cs2-g2-nip-2026-11-28",
+        max_games=1,
+    )
+    assert "核心情报速览" in html
+    assert "G2 拿下手枪局后连续得分" in html
+    assert check_page(html) == []
