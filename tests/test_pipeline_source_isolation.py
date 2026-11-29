@@ -36,3 +36,14 @@ def test_run_source_isolation_defaults_to_beijing_date(monkeypatch) -> None:
     assert len(calls) == 1
     assert calls[0][1] is True
     assert len(calls[0][0]) == 10
+
+
+def test_source_isolation_dates_covers_active_match_days() -> None:
+    matches = [
+        {"id": "cs2-a-b-2026-11-29"},
+        {"id": "cs2-c-d-2026-11-30"},
+        {"id": "cs2-c-d-2026-11-30"},
+        {"id": "malformed"},
+    ]
+
+    assert V.source_isolation_dates(matches) == ["2026-11-29", "2026-11-30"]

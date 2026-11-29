@@ -2430,6 +2430,16 @@ def run_source_isolation(date: str | None = None) -> dict:
     return report
 
 
+def source_isolation_dates(matches: list[dict]) -> list[str]:
+    """Return play dates carried by active match ids (``...-YYYY-MM-DD``)."""
+    dates = {
+        str(match.get("id") or "")[-10:]
+        for match in matches
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(match.get("id") or "")[-10:])
+    }
+    return sorted(dates)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
@@ -2482,7 +2492,8 @@ def main() -> None:
         futs = [ex.submit(process_match, m, all_files) for m in matches]
         for f in futs:
             f.result()
-    run_source_isolation()
+    for source_date in source_isolation_dates(matches):
+        run_source_isolation(source_date)
 
 
 if __name__ == "__main__":
