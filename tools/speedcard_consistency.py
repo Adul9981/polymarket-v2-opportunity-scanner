@@ -79,8 +79,15 @@ def _speedcard_region(html: str) -> tuple[int, int] | None:
     （<div class="card"><span class="badge">核心情报速览…</span>），
     与标准容器不一致导致审计误判「速览卡为空」。
     """
+    marked = re.search(
+        r"<!-- SPEEDCARD:BEGIN -->.*?<!-- SPEEDCARD:END -->",
+        html,
+        re.S,
+    )
+    if marked:
+        return marked.start(), marked.end()
     m = re.search(
-        r'<div class="card speed">.*?(?=<div class="act">)',
+        r'<(?:div|section) class="(?:card|report-section) speed">.*?(?=<div class="act">)',
         html,
         re.S,
     )
@@ -88,7 +95,7 @@ def _speedcard_region(html: str) -> tuple[int, int] | None:
         return m.start(), m.end()
     # 无 act 卡片（旧格式）：退回到「两个连续闭合 div」为终点
     m = re.search(
-        r'<div class="card speed">.*?(?=</div>\s*</div>)',
+        r'<(?:div|section) class="(?:card|report-section) speed">.*?(?=</(?:div|section)>\s*</(?:div|section)>)',
         html,
         re.S,
     )
@@ -110,8 +117,12 @@ def _speedcard_region(html: str) -> tuple[int, int] | None:
 
 def body_text(html: str) -> str:
     """去掉速览卡/导航/页脚等装饰，返回正文纯文本。"""
-    t = re.sub(r'<div class="card speed">.*?</div>\s*</div>', "", html, flags=re.S)
-    t = re.sub(r'<div class="card speed">.*?</div>', "", t, flags=re.S)
+    t = re.sub(
+        r'<(?:div|section) class="(?:card|report-section) speed">.*?</(?:div|section)>',
+        "",
+        html,
+        flags=re.S,
+    )
     r = _speedcard_region(t)
     if r:
         t = t[: r[0]] + t[r[1]:]
@@ -329,27 +340,63 @@ def fix_speedcard(html: str, page_name: str = "", use_llm: bool = True) -> str:
         rew = llm_rewrite_items(page_name, items, extract_decision(html))
         if rew:
             items = rew
-    if items:
-        lis = "".join(f"<li>{esc(i)}</li>" for i in items)
-        block = (
-            '<div style="margin-top:8px"><ul style="padding-left:18px;margin:6px 0;'
-            'font-size:13px;line-height:1.75">' + lis + "</ul></div>"
+    items = [
+        item for item in items
+        if not (
+            SECTION_NOISE.search(item)
+            or HEAD_NOISE_RE.match(item)
+            or TABLE_HEAD_RE.match(item)
+            or (item.count("→") >= 2 and not VALUE_STRONG_RE.search(item))
         )
-    else:
-        block = (
-            '<div style="margin-top:8px"><p style="font-size:13px;color:var(--sub)">'
-            "今日无关键信息（样本不足/待确认）</p></div>"
-        )
+    ]
+    fallback = (
+        "本节点样本不足 → 当前没有可执行方向，需继续观察，不可据此交易"
+        "（单源待验证）"
+    )
+    if not items:
+        items = [fallback]
+    elif "no_value" in items_issues(items):
+        items.append(fallback)
+    lis = "".join(f"<li>{esc(i)}</li>" for i in items)
+    block = (
+        '<div style="margin-top:8px"><ul style="padding-left:18px;margin:6px 0;'
+        'font-size:13px;line-height:1.75">' + lis + "</ul></div>"
+    )
     # 2026-08-26 教训：局部正则替换会把嵌套结构的速览卡破坏成空（KT-BRO G1 BP
     # 曾被重建后 <li> 全丢、审计判空）——改为整卡重建为标准结构。
     r = _speedcard_region(html)
     if not r:
-        return html
+        # 2026-11-28 回归：4 段模板一度不再渲染 0 段速览卡。正文有内容时在
+        # 第一张正文卡前补回，而不是让整页处于“无速览”状态。
+        first_card = re.search(
+            r'<(div|section) class="(?:card|report-section)(?:\s[^"]*)?"',
+            html,
+        )
+        if not first_card:
+            main = re.search(r"<main(?:\s[^>]*)?>", html, re.I)
+            if not main:
+                return html
+            r = (main.end(), main.end())
+            tag = "section"
+            card_class = "speedcard"
+        else:
+            r = (first_card.start(), first_card.start())
+            tag = first_card.group(1)
+            card_class = (
+                "report-section speed"
+                if "report-section" in first_card.group(0)
+                else "card speed"
+            )
+    else:
+        tag = "div"
+        card_class = "card speed"
     new_card = (
-        '<div class="card speed">\n'
+        "<!-- SPEEDCARD:BEGIN -->\n"
+        f'<{tag} class="{card_class}" style="background:#f7faff;border:1px solid #dbe5f5;'
+        'border-radius:14px;padding:16px 18px;margin:12px 0">\n'
         '  <h2><span class="no">0</span>核心情报速览</h2>\n'
         + block
-        + "\n</div>"
+        + f"\n</{tag}>\n<!-- SPEEDCARD:END -->"
     )
     return html[: r[0]] + new_card + html[r[1]:]
 
@@ -374,8 +421,6 @@ def main() -> int:
         if not p.exists():
             continue
         t = p.read_text(encoding="utf-8", errors="ignore")
-        if "核心情报速览" not in t:
-            continue
         issues = check_page(t)
         if args.check and issues:
             bad_pages += 1

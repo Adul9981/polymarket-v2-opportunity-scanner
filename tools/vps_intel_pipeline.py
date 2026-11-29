@@ -28,6 +28,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import audit_shared_slices
 import danmu_intel
 import fetch_hupu_player_ratings
 import render_node_page
@@ -171,6 +172,8 @@ def _series_settled(slug_id: str, max_games: int) -> bool:
     """
     if max_games <= 1:
         return True
+    if _official_result_settled(slug_id):
+        return True
     gs_now = read_game_status(slug_id) or {}
     all_closed = all(
         bool((gs_now.get(i) or {}).get("closed"))
@@ -178,6 +181,27 @@ def _series_settled(slug_id: str, max_games: int) -> bool:
         for i in range(1, max_games + 1)
     )
     return all_closed or _series_decided(gs_now, max_games)
+
+
+def _official_result_settled(slug_id: str) -> bool:
+    """Whether the structured library already has a Polymarket settlement.
+
+    The per-game ``game_status`` snapshot can lag the final map. When a G3
+    settlement is missing, a 1-1 snapshot otherwise makes a completed BO3 look
+    unfinished forever. The match library is updated from Polymarket
+    settlement and is therefore an independent final-state source.
+    """
+    path = ROOT / "docs" / "data" / "intel" / "matches.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    for match in data.get("matches", []):
+        if str(match.get("id") or "") != slug_id and str(match.get("event_slug") or "") != slug_id:
+            continue
+        result = str(match.get("result_inferred") or "")
+        return "Polymarket 结算" in result and not bool(match.get("intel_voided"))
+    return False
 
 
 def _closed_non_polymarket_skip(m: dict, mid: str) -> bool:
@@ -238,8 +262,6 @@ def _hupu_score_state(m: dict) -> tuple[int | None, bool]:
     会在 G2 就被赛事级闲谈（夺冠/晋级/出局）误判系列结束（教训：Vitality vs MOUZ）。
     找不到场次/无比分字段返回 (None, False)，调用方退回弹幕兜底。
     """
-    if not m.get("_hupu"):
-        return None, False
     sched = ROOT / "data" / "hupu_esports_schedule.json"
     if not sched.exists():
         return None, False
@@ -250,8 +272,14 @@ def _hupu_score_state(m: dict) -> tuple[int | None, bool]:
     entries = data.get("matches", data) if isinstance(data, dict) else data
     mid = str(m.get("id") or "")
     hupu_id = mid.rsplit("-", 1)[-1] if "-" in mid else mid
+    hupu_key = str(m.get("hupu_score_out_biz_no") or "")
     for e in entries:
-        if str(e.get("hupu_match_id") or "") != hupu_id and str(e.get("match_id") or "") != mid:
+        score_key = str((e.get("score_item_key") or {}).get("out_biz_no") or "")
+        if (
+            not (hupu_key and score_key == hupu_key)
+            and str(e.get("hupu_match_id") or "") != hupu_id
+            and str(e.get("match_id") or "") != mid
+        ):
             continue
         scores = e.get("scores")
         if not isinstance(scores, list) or not scores:
@@ -599,6 +627,20 @@ def game_win_signal(
         return None
 
 
+def match_end_iso(mid: str, max_games: int) -> str:
+    """Latest generated-at timestamp among real per-game end nodes."""
+    ends: list[str] = []
+    for gi in range(1, max_games + 1):
+        path = STATE_DIR / f"{mid}_g{gi}_end.json"
+        try:
+            value = str(json.loads(path.read_text(encoding="utf-8")).get("generated_at") or "")
+        except (OSError, json.JSONDecodeError):
+            continue
+        if value:
+            ends.append(value)
+    return max(ends) if ends else ""
+
+
 def game_end_iso(mid: str, gi: int) -> str | None:
     """本局结束上界 ISO：下一局起点（gi+1 的 mid/bp slice_from）优先，退回本局 end 节点 generated_at。
 
@@ -732,6 +774,7 @@ def _inject_situation(report: Path, intel_json: Path, ratings: dict | None, team
             or 'class="system' in card_seg
             or "class='system" in card_seg
             or "系统注入" in card_seg
+            or "SYSTEM_INJECTED_SITUATION" in card_seg
         ):
             return
         stats: dict = {}
@@ -2000,7 +2043,8 @@ def process_match(m: dict, all_files: list) -> None:
     # 2026-11-01 固化：弹幕「确认结束」是软信号，须经 game_status 结构事实仲裁；
     # 系列未结算（未 all_closed 且未已决）时，即使弹幕判结束也继续走小局节点路径，
     # 否则 G1 后的假终局会把 G2+ 节点整段截断（教训：HLE-BLG 2-0 只剩 G1 + 终局复盘）。
-    if "确认结束" not in out or is_non_pm or not _series_settled(slug_id, max_games):
+    official_settled = _official_result_settled(slug_id)
+    if (("确认结束" not in out) and not official_settled) or is_non_pm or not _series_settled(slug_id, max_games):
         # 未结束 -> 先按小局出节点（G{i} BP后 / 局中 / 局末）；
         # 小局市场不可用时退回 30 分钟局中快照（兜底）
         now_utc = datetime.datetime.now(datetime.timezone.utc)
@@ -2319,7 +2363,8 @@ def process_match(m: dict, all_files: list) -> None:
         )
 
     slice_file = SLICE_DIR / f"{slug_id}.jsonl"
-    n = slice_rows(m.get("start_time", ""), files, slice_file)
+    analysis_end = match_end_iso(mid, max_games)
+    n = slice_rows(m.get("start_time", ""), files, slice_file, analysis_end)
     intel_json = STATE_DIR / f"{slug_id}_intel.json"
     subprocess.run(
         [str(PY), str(ROOT / "tools" / "danmu_intel.py"),
@@ -2361,6 +2406,38 @@ def process_match(m: dict, all_files: list) -> None:
     )
     print(f"[pipeline] {mid}: done rc={rc} report_exists={report.exists()}", flush=True)
     build_timeline_shell(mid, teams, m.get("league", "-"), date)
+
+
+def run_source_isolation(date: str | None = None) -> dict:
+    """Quarantine cross-match slice reuse after node generation.
+
+    CS2 rooms can carry several simultaneous matches. The pages and results may
+    still be valid, but byte-identical danmaku slices cannot support
+    match-specific trading conclusions. Keep this check in the regular
+    pipeline so a later regeneration cannot silently remove the warning.
+    """
+    target_date = date or datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=8))
+    ).date().isoformat()
+    report = audit_shared_slices.quarantine(ROOT, target_date, apply=True)
+    affected = int(report.get("affected_matches") or 0)
+    if affected:
+        print(
+            f"[pipeline] source isolation: {affected} matches quarantined "
+            f"for {target_date}",
+            flush=True,
+        )
+    return report
+
+
+def source_isolation_dates(matches: list[dict]) -> list[str]:
+    """Return play dates carried by active match ids (``...-YYYY-MM-DD``)."""
+    dates = {
+        str(match.get("id") or "")[-10:]
+        for match in matches
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(match.get("id") or "")[-10:])
+    }
+    return sorted(dates)
 
 
 def main() -> None:
@@ -2415,6 +2492,8 @@ def main() -> None:
         futs = [ex.submit(process_match, m, all_files) for m in matches]
         for f in futs:
             f.result()
+    for source_date in source_isolation_dates(matches):
+        run_source_isolation(source_date)
 
 
 if __name__ == "__main__":

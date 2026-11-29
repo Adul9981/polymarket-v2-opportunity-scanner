@@ -120,6 +120,55 @@ def test_competitor_names_prefer_explicit_fixture_competitors() -> None:
     assert stake.competitor_names(fixture) == ["Sabah FC", "Barcelona"]
 
 
+def test_polymarket_names_override_lagging_provider_aliases() -> None:
+    team_rows = [
+        {"id": "g2", "abbr": "G2", "full": "G2 Esports", "aliases": []},
+        {"id": "1win", "abbr": "1win", "full": "1win", "aliases": ["the one"]},
+        {"id": "prv", "abbr": "PRV", "full": "PARIVISION", "aliases": ["pvision"]},
+    ]
+    snapshot = {
+        "fixtures": [
+            {
+                "sport": "cs2",
+                "teams": ["G2 Esports", "1win"],
+                "name": "G2 Esports - 1win",
+                "start_ts": 1_795_939_200,
+                "winner_market": {
+                    "outcomes": [{"name": "G2 Esports"}, {"name": "1win"}]
+                },
+            },
+            {
+                "sport": "cs2",
+                "teams": ["Imperial", "PARIVISION"],
+                "name": "Imperial - PARIVISION",
+                "start_ts": 1_795_948_200,
+            },
+        ],
+    }
+    current = [
+        {
+            "id": "cs2-g2-one6-2026-11-29",
+            "league": "CS2",
+            "teams": ["G2", "THE ONE"],
+            "start_time": "2026-11-29T08:00:00+00:00",
+        },
+        {
+            "id": "cs2-imp11-pv-2026-11-29",
+            "league": "CS2",
+            "teams": ["Imperial", "PVISION"],
+            "start_time": "2026-11-29T10:30:00+00:00",
+        },
+    ]
+    stats = stake.reconcile_polymarket_schedule(snapshot, current, team_rows)
+    assert stats == {"fixtures": 2, "matched": 2, "provider_only": 0}
+    assert snapshot["fixtures"][0]["teams"] == ["G2", "THE ONE"]
+    assert snapshot["fixtures"][0]["provider_teams"] == ["G2 Esports", "1win"]
+    assert [x["name"] for x in snapshot["fixtures"][0]["winner_market"]["outcomes"]] == [
+        "G2", "THE ONE",
+    ]
+    assert snapshot["fixtures"][1]["teams"] == ["Imperial", "PVISION"]
+
+
 def test_fixture_normalization_and_html_preserve_data_provenance() -> None:
     fixture = {
         "id": "f1",

@@ -23,3 +23,7 @@ def test_home_match_row_falls_back_to_today_page() -> None:
 
 def test_home_match_row_does_not_double_prefix_intel() -> None:
     assert home.detail_href({"_prematch_href": "intel/today.html"}) == "intel/today.html"
+
+
+def test_home_recent_intel_dates_include_previous_day() -> None:
+    assert home.recent_intel_dates("2026-11-29") == {"2026-11-28", "2026-11-29"}

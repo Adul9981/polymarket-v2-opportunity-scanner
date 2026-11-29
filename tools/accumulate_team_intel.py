@@ -12,9 +12,16 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import re
 from pathlib import Path
+
+BJ = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def current_bj_date() -> str:
+    return datetime.datetime.now(BJ).date().isoformat()
 
 
 def load(root: Path, rel: str):
@@ -44,6 +51,21 @@ def team_id(team_names: dict, name: str) -> str:
             if low == str(a).lower():
                 return str(t["id"])
     return re.sub(r"[^a-z0-9]", "", low)
+
+
+def registered_team_id(team_names: dict, name: str) -> str | None:
+    """Return the registered id, or None when the name is not in team_names.
+
+    Unregistered teams must get their own normalized id. Falling back to a
+    substring search over existing profile names can attach a whole match to a
+    completely unrelated team (for example Eternal Fire -> AL).
+    """
+    low = name.lower()
+    for t in team_names.get("teams", []):
+        keys = [t.get("abbr", ""), t.get("full", ""), *(t.get("aliases") or [])]
+        if low in {str(key).lower() for key in keys if key}:
+            return str(t["id"])
+    return None
 
 
 def aggregate_match(root: Path, slug: str, teams: list[str], date: str) -> dict:
@@ -92,6 +114,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="/Users/ad/Documents/polymarket")
     ap.add_argument("--match", default="")
+    ap.add_argument("--date", default="", help="only accumulate one play date (YYYY-MM-DD)")
     ap.add_argument("--stats", action="store_true")
     args = ap.parse_args()
     root = Path(args.root)
@@ -107,7 +130,7 @@ def main() -> int:
     marker = load(root, "runtime/accumulated_matches.json")
     done = set(marker.get("accumulated", [])) if isinstance(marker, dict) else set()
     profiles = load(root, "knowledge/TEAM_PROFILES.md")
-    today = "2026-08-26"
+    today = current_bj_date()
 
     changed = []
     for m in matches:
@@ -116,6 +139,8 @@ def main() -> int:
         teams = m.get("teams") or []
         if args.match and slug != args.match:
             continue
+        if args.date and str(m.get("date") or "") != args.date:
+            continue
         if not result or len(teams) != 2 or slug in done:
             continue
         stats = aggregate_match(root, slug, teams, m.get("date", ""))
@@ -123,23 +148,24 @@ def main() -> int:
             continue
         # 队伍命名兜底：team_names 缺失时，按已有画像条目名做包含匹配
         # （教训 2026-08-26：Aurora 未登记 -> 误建 "auroragaming" 假条目）
-        lib_names = {str(t.get("name", "")).lower(): t["id"] for t in by_id.values()}
         sections = []
         for t in teams:
-            tid = team_id(team_names, t)
-            low_name = t.lower()
-            if tid not in by_id:
-                for nm, nm_id in lib_names.items():
-                    if low_name in nm or nm in low_name:
-                        tid = nm_id
-                        break
+            tid = registered_team_id(team_names, t) or team_id(team_names, t)
             acc = stats.get(t, {})
-            entry = by_id.setdefault(
-                tid,
-                {"id": tid, "name": t, "league": m.get("league", ""), "danmu": {}, "market": {}, "updated": today},
-            )
+            entry = by_id.get(tid)
+            if entry is None:
+                entry = {
+                    "id": tid,
+                    "name": t,
+                    "league": m.get("league", ""),
+                    "danmu": {},
+                    "market": {},
+                    "updated": today,
+                }
+                by_id[tid] = entry
+                teams_lib.setdefault("teams", []).append(entry)
             danmu = entry.setdefault("danmu", {})
-            danmu["mentions_total"] = danmu.get("mentions_total", 0) + int(acc.get("mentions", 0))
+            danmu["mentions_total"] = int(danmu.get("mentions_total") or 0) + int(acc.get("mentions") or 0)
             tag = f"{m.get('date','')} vs {teams[1] if t==teams[0] else teams[0]}：{result[:30]}"
             tags = danmu.setdefault("tags", [])
             if tag not in tags:

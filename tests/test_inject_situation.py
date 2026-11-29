@@ -102,3 +102,16 @@ def test_no_placeholder_skipped(tmp_path):
     report.write_text(html, encoding="utf-8")
     vp._inject_situation(report, _write_intel(tmp_path), None, ["Alpha", "Beta"])
     assert report.read_text(encoding="utf-8") == html  # 无占位符，原样不动
+
+
+def test_marker_only_placeholder_is_replaced(tmp_path):
+    html = (
+        '<section class="card" id="situation-card">'
+        '<h2><span class="no">2</span>比赛局势</h2>'
+        '<!-- SYSTEM_INJECTED_SITUATION -->'
+        "</section>"
+    )
+    report = _inject(tmp_path, html)
+    out = report.read_text(encoding="utf-8")
+    assert render_node_page._WIN_BEGIN in out
+    assert "SYSTEM_INJECTED_SITUATION" not in out

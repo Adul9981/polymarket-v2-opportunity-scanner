@@ -71,6 +71,15 @@ def test_series_settled_stale_none_not_settled(monkeypatch):
     assert V._series_settled("x", 3) is False
 
 
+def test_series_settled_accepts_official_match_library(monkeypatch):
+    monkeypatch.setattr(V, "_official_result_settled", lambda slug: slug == "settled")
+    monkeypatch.setattr(V, "read_game_status", lambda slug: {
+        1: {"closed": True, "winner": 0},
+        2: {"closed": True, "winner": 1},
+    })
+    assert V._series_settled("settled", 3) is True
+
+
 # ---------- process_match 路由集成 ----------
 
 def _match() -> dict:
@@ -140,6 +149,17 @@ def test_confirm_end_settled_finalizes(tmp_path, monkeypatch):
     )
     V.process_match(_match(), [])
     assert st.exists(), "系列已结算时必须走终局分支写终局状态"
+
+
+def test_official_settlement_finalizes_without_danmu_confirmation(tmp_path, monkeypatch):
+    st, _captured = _prime(
+        monkeypatch, tmp_path,
+        gstatus={1: {"closed": True, "winner": 0}, 2: {"closed": True, "winner": 1}},
+    )
+    monkeypatch.setattr(V, "verify_end", lambda teams, files: "评分 1/4 | 判定：未确认（进行中）")
+    monkeypatch.setattr(V, "_official_result_settled", lambda slug: True)
+    V.process_match(_match(), [])
+    assert st.exists(), "Polymarket 已结算时必须进入整场复盘，不受弹幕软信号阻断"
 
 
 class _NoSubprocess:

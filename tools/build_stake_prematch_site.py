@@ -38,6 +38,7 @@ DEFAULT_WATCHLIST = ROOT / "config" / "market_watchlist.json"
 DEFAULT_OUT = ROOT / "reports" / "intel_prematch.html"
 DEFAULT_JSON_OUT = ROOT / "reports" / "intel_prematch.json"
 DEFAULT_DETAIL_DIR = ROOT / "reports"
+DEFAULT_POLYMARKET_MATCHES = ROOT / "data" / "matches_today.json"
 BJ = dt.timezone(dt.timedelta(hours=8))
 
 BLOCKED_MARKET_TERMS = (
@@ -198,6 +199,103 @@ def competitor_names(fixture: dict[str, Any]) -> list[str]:
     name = str(fixture.get("name") or "").strip()
     parts = [part.strip() for part in name.split(" - ", 1)]
     return parts if len(parts) == 2 and all(parts) else []
+
+
+def _team_registry() -> list[dict[str, Any]]:
+    data = load_json(ROOT / "docs" / "data" / "intel" / "team_names.json", {})
+    return data.get("teams", []) if isinstance(data, dict) else []
+
+
+def canonical_team(name: Any, team_rows: list[dict[str, Any]] | None = None) -> str:
+    """Map a provider/Polymarket team spelling to the project canonical id."""
+    low = str(name or "").strip().lower()
+    for row in team_rows if team_rows is not None else _team_registry():
+        keys = [row.get("id"), row.get("abbr"), row.get("full"), *(row.get("aliases") or [])]
+        if any(str(key or "").strip().lower() == low for key in keys):
+            return str(row.get("id") or low)
+    cleaned = re.sub(r"^(?:the)\s+", "", low)
+    cleaned = re.sub(r"\b(?:esports?|gaming|team)\b", " ", cleaned)
+    return re.sub(r"[^a-z0-9]+", "", cleaned)
+
+
+def _polymarket_sport(row: dict[str, Any]) -> str:
+    league = str(row.get("league") or "").upper()
+    if league == "CS2":
+        return "cs2"
+    if "DOTA" in league:
+        return "dota2"
+    if any(key in league for key in ("LOL", "LCK", "LPL", "LEC", "LCP", "LCS")):
+        return "lol"
+    return str(row.get("game") or "").lower()
+
+
+def reconcile_polymarket_schedule(
+    snapshot: dict[str, Any],
+    polymarket_matches: list[dict[str, Any]],
+    team_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Use current Polymarket names when a provider feed lags a team rename.
+
+    The provider still supplies the odds; Polymarket is authoritative only for
+    the current event name and team spelling. Matching requires the same sport,
+    a near-identical start time and the same canonical team pair.
+    """
+    candidates: list[dict[str, Any]] = []
+    for row in polymarket_matches:
+        teams = [str(team) for team in row.get("teams") or []]
+        start = parse_ts(row.get("start_time"))
+        sport = _polymarket_sport(row)
+        if len(teams) != 2 or not start or not sport:
+            continue
+        candidates.append({
+            "id": str(row.get("id") or row.get("event_slug") or ""),
+            "sport": sport,
+            "teams": teams,
+            "keys": {canonical_team(team, team_rows) for team in teams},
+            "start": start,
+        })
+
+    matched = 0
+    provider_only = 0
+    for fixture in snapshot.get("fixtures") or []:
+        sport = str(fixture.get("sport") or "")
+        teams = [str(team) for team in fixture.get("teams") or []]
+        start = parse_ts(fixture.get("start_ts") or fixture.get("start_at_utc"))
+        if sport not in {"cs2", "lol", "dota2"} or len(teams) != 2 or not start:
+            continue
+        keys = {canonical_team(team, team_rows) for team in teams}
+        options = [
+            row for row in candidates
+            if row["sport"] == sport
+            and row["keys"] == keys
+            and abs(row["start"] - start) <= 12 * 3600
+        ]
+        if not options:
+            fixture["schedule_status"] = "provider_only"
+            provider_only += 1
+            continue
+        target = min(options, key=lambda row: abs(row["start"] - start))
+        name_by_key = {
+            canonical_team(team, team_rows): team for team in target["teams"]
+        }
+        display = [name_by_key.get(canonical_team(team, team_rows), team) for team in teams]
+        if display != teams:
+            fixture["provider_teams"] = teams
+            fixture["teams"] = display
+            fixture["name"] = " - ".join(display)
+        fixture["polymarket_match_id"] = target["id"]
+        fixture["schedule_status"] = "polymarket_confirmed"
+        for outcome in (fixture.get("winner_market") or {}).get("outcomes") or []:
+            key = canonical_team(outcome.get("name"), team_rows)
+            if key in name_by_key:
+                outcome["name"] = name_by_key[key]
+        matched += 1
+
+    return {
+        "fixtures": len(snapshot.get("fixtures") or []),
+        "matched": matched,
+        "provider_only": provider_only,
+    }
 
 
 def flatten_markets(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2492,6 +2590,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--json-out", default=str(DEFAULT_JSON_OUT))
     parser.add_argument("--detail-dir", default=str(DEFAULT_DETAIL_DIR))
+    parser.add_argument(
+        "--polymarket-matches",
+        default=str(DEFAULT_POLYMARKET_MATCHES),
+        help="Polymarket match snapshot used for current team names",
+    )
+    parser.add_argument(
+        "--snapshot-json",
+        default="",
+        help="rebuild pages from an existing snapshot without network collection/enrichment",
+    )
     parser.add_argument("--no-details", action="store_true")
     parser.add_argument("--no-html", action="store_true")
     args = parser.parse_args(argv)
@@ -2515,18 +2623,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.request_delay_ms >= 0
         else int(config.get("request_delay_ms") or 350)
     )
-    snapshot = collect_snapshot(
-        config=config,
-        watchlist=watchlist,
-        base_url=base_url,
-        api_key=os.environ.get("STAKE_ODDS_API_KEY", "").strip(),
-        now=time.time(),
-        horizon_hours=hours,
-        max_fixtures=max_fixtures,
-        workers=args.workers,
-        request_delay_ms=request_delay_ms,
+    if args.snapshot_json:
+        snapshot = load_json(Path(args.snapshot_json))
+        if not isinstance(snapshot, dict) or not snapshot.get("fixtures"):
+            raise SystemExit(f"invalid snapshot JSON: {args.snapshot_json}")
+    else:
+        snapshot = collect_snapshot(
+            config=config,
+            watchlist=watchlist,
+            base_url=base_url,
+            api_key=os.environ.get("STAKE_ODDS_API_KEY", "").strip(),
+            now=time.time(),
+            horizon_hours=hours,
+            max_fixtures=max_fixtures,
+            workers=args.workers,
+            request_delay_ms=request_delay_ms,
+        )
+    pm_snapshot = load_json(Path(args.polymarket_matches), {})
+    pm_rows = pm_snapshot.get("matches", []) if isinstance(pm_snapshot, dict) else []
+    snapshot.setdefault("diagnostics", {})["polymarket_reconcile"] = (
+        reconcile_polymarket_schedule(snapshot, pm_rows)
     )
-    if not args.no_lmt:
+    if not args.no_lmt and not args.snapshot_json:
         try:
             snapshot["diagnostics"]["lmt"] = enrich_lmt_rows(
                 snapshot["fixtures"],
@@ -2540,7 +2658,7 @@ def main(argv: list[str] | None = None) -> int:
                 "error_count": 1,
                 "errors": [str(exc)],
             }
-    if not args.no_oddin:
+    if not args.no_oddin and not args.snapshot_json:
         try:
             snapshot["diagnostics"]["oddin"] = enrich_oddin_rows(
                 snapshot["fixtures"],
