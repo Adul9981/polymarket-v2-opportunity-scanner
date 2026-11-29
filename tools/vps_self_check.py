@@ -32,7 +32,9 @@ def has_nodes(teams: list[str], date: str, max_games: int = 3) -> bool:
             found[f"g{gi}_{ph}"] = (V.REPORTS / f"{stem}_g{gi}_{ph}.html").exists()
     # 兼容每局一页命名（_G1/_G2/...）与整场无后缀
     for gi in range(1, max_games + 1):
-        found.setdefault(f"g{gi}_game", (V.REPORTS / f"{stem}_G{gi}.html").exists())
+        game_page = V.REPORTS / f"{stem}_G{gi}.html"
+        if game_page.exists():
+            found[f"g{gi}_game"] = True
     found["full"] = (V.REPORTS / f"{stem}.html").exists() or (V.REPORTS / f"{stem}_full.html").exists()
     return found
 
@@ -58,11 +60,17 @@ def main() -> None:
             continue
         date = (m.get("start_time") or "")[:10]
         # 1) 节点完整性：已结束/有整场的比赛，节点必须齐全（赛前+各局 bp/mid/end）
-        nodes = has_nodes(teams, date, V.format_of(m) if hasattr(V, "format_of") else 3)
+        played, _completed = V._hupu_score_state(m)
+        series_games = (
+            min(V.format_of(m), played)
+            if played is not None and played > 0
+            else V.format_of(m)
+        )
+        nodes = has_nodes(teams, date, series_games)
         full_exists = nodes.pop("full", False)
         pre_exists = nodes.pop("pre", False)
         # 每局一页（_G1/_G2）已存在时，不再要求该局 bp/mid/end 三段式
-        for gi in range(1, V.format_of(m) + 1 if hasattr(V, "format_of") else 4):
+        for gi in range(1, series_games + 1):
             if nodes.get(f"g{gi}_game"):
                 for ph in ("bp", "mid", "end"):
                     nodes.pop(f"g{gi}_{ph}", None)

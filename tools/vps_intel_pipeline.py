@@ -171,6 +171,8 @@ def _series_settled(slug_id: str, max_games: int) -> bool:
     """
     if max_games <= 1:
         return True
+    if _official_result_settled(slug_id):
+        return True
     gs_now = read_game_status(slug_id) or {}
     all_closed = all(
         bool((gs_now.get(i) or {}).get("closed"))
@@ -178,6 +180,27 @@ def _series_settled(slug_id: str, max_games: int) -> bool:
         for i in range(1, max_games + 1)
     )
     return all_closed or _series_decided(gs_now, max_games)
+
+
+def _official_result_settled(slug_id: str) -> bool:
+    """Whether the structured library already has a Polymarket settlement.
+
+    The per-game ``game_status`` snapshot can lag the final map. When a G3
+    settlement is missing, a 1-1 snapshot otherwise makes a completed BO3 look
+    unfinished forever. The match library is updated from Polymarket
+    settlement and is therefore an independent final-state source.
+    """
+    path = ROOT / "docs" / "data" / "intel" / "matches.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    for match in data.get("matches", []):
+        if str(match.get("id") or "") != slug_id and str(match.get("event_slug") or "") != slug_id:
+            continue
+        result = str(match.get("result_inferred") or "")
+        return "Polymarket 结算" in result and not bool(match.get("intel_voided"))
+    return False
 
 
 def _closed_non_polymarket_skip(m: dict, mid: str) -> bool:
@@ -238,8 +261,6 @@ def _hupu_score_state(m: dict) -> tuple[int | None, bool]:
     会在 G2 就被赛事级闲谈（夺冠/晋级/出局）误判系列结束（教训：Vitality vs MOUZ）。
     找不到场次/无比分字段返回 (None, False)，调用方退回弹幕兜底。
     """
-    if not m.get("_hupu"):
-        return None, False
     sched = ROOT / "data" / "hupu_esports_schedule.json"
     if not sched.exists():
         return None, False
@@ -250,8 +271,14 @@ def _hupu_score_state(m: dict) -> tuple[int | None, bool]:
     entries = data.get("matches", data) if isinstance(data, dict) else data
     mid = str(m.get("id") or "")
     hupu_id = mid.rsplit("-", 1)[-1] if "-" in mid else mid
+    hupu_key = str(m.get("hupu_score_out_biz_no") or "")
     for e in entries:
-        if str(e.get("hupu_match_id") or "") != hupu_id and str(e.get("match_id") or "") != mid:
+        score_key = str((e.get("score_item_key") or {}).get("out_biz_no") or "")
+        if (
+            not (hupu_key and score_key == hupu_key)
+            and str(e.get("hupu_match_id") or "") != hupu_id
+            and str(e.get("match_id") or "") != mid
+        ):
             continue
         scores = e.get("scores")
         if not isinstance(scores, list) or not scores:
@@ -732,6 +759,7 @@ def _inject_situation(report: Path, intel_json: Path, ratings: dict | None, team
             or 'class="system' in card_seg
             or "class='system" in card_seg
             or "系统注入" in card_seg
+            or "SYSTEM_INJECTED_SITUATION" in card_seg
         ):
             return
         stats: dict = {}
@@ -2000,7 +2028,8 @@ def process_match(m: dict, all_files: list) -> None:
     # 2026-11-01 固化：弹幕「确认结束」是软信号，须经 game_status 结构事实仲裁；
     # 系列未结算（未 all_closed 且未已决）时，即使弹幕判结束也继续走小局节点路径，
     # 否则 G1 后的假终局会把 G2+ 节点整段截断（教训：HLE-BLG 2-0 只剩 G1 + 终局复盘）。
-    if "确认结束" not in out or is_non_pm or not _series_settled(slug_id, max_games):
+    official_settled = _official_result_settled(slug_id)
+    if (("确认结束" not in out) and not official_settled) or is_non_pm or not _series_settled(slug_id, max_games):
         # 未结束 -> 先按小局出节点（G{i} BP后 / 局中 / 局末）；
         # 小局市场不可用时退回 30 分钟局中快照（兜底）
         now_utc = datetime.datetime.now(datetime.timezone.utc)
