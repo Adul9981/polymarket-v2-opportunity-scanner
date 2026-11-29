@@ -762,13 +762,24 @@
     },
     {
       "id": "prv",
-      "abbr": "PRV",
+      "abbr": "PVISION",
       "full": "PARIVISION",
       "league": "CS2",
       "aliases": [
         "parivision",
         "pari vision",
         "pari"
+      ]
+    },
+    {
+      "id": "1win",
+      "abbr": "THE ONE",
+      "full": "THE ONE",
+      "league": "CS2",
+      "aliases": [
+        "1win",
+        "one win",
+        "the one"
       ]
     },
     {
