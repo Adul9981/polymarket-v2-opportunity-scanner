@@ -626,6 +626,20 @@ def game_win_signal(
         return None
 
 
+def match_end_iso(mid: str, max_games: int) -> str:
+    """Latest generated-at timestamp among real per-game end nodes."""
+    ends: list[str] = []
+    for gi in range(1, max_games + 1):
+        path = STATE_DIR / f"{mid}_g{gi}_end.json"
+        try:
+            value = str(json.loads(path.read_text(encoding="utf-8")).get("generated_at") or "")
+        except (OSError, json.JSONDecodeError):
+            continue
+        if value:
+            ends.append(value)
+    return max(ends) if ends else ""
+
+
 def game_end_iso(mid: str, gi: int) -> str | None:
     """本局结束上界 ISO：下一局起点（gi+1 的 mid/bp slice_from）优先，退回本局 end 节点 generated_at。
 
@@ -2348,7 +2362,8 @@ def process_match(m: dict, all_files: list) -> None:
         )
 
     slice_file = SLICE_DIR / f"{slug_id}.jsonl"
-    n = slice_rows(m.get("start_time", ""), files, slice_file)
+    analysis_end = match_end_iso(mid, max_games)
+    n = slice_rows(m.get("start_time", ""), files, slice_file, analysis_end)
     intel_json = STATE_DIR / f"{slug_id}_intel.json"
     subprocess.run(
         [str(PY), str(ROOT / "tools" / "danmu_intel.py"),
