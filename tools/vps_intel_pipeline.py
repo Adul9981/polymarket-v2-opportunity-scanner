@@ -28,6 +28,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import audit_shared_slices
 import danmu_intel
 import fetch_hupu_player_ratings
 import render_node_page
@@ -2407,6 +2408,28 @@ def process_match(m: dict, all_files: list) -> None:
     build_timeline_shell(mid, teams, m.get("league", "-"), date)
 
 
+def run_source_isolation(date: str | None = None) -> dict:
+    """Quarantine cross-match slice reuse after node generation.
+
+    CS2 rooms can carry several simultaneous matches. The pages and results may
+    still be valid, but byte-identical danmaku slices cannot support
+    match-specific trading conclusions. Keep this check in the regular
+    pipeline so a later regeneration cannot silently remove the warning.
+    """
+    target_date = date or datetime.datetime.now(
+        datetime.timezone(datetime.timedelta(hours=8))
+    ).date().isoformat()
+    report = audit_shared_slices.quarantine(ROOT, target_date, apply=True)
+    affected = int(report.get("affected_matches") or 0)
+    if affected:
+        print(
+            f"[pipeline] source isolation: {affected} matches quarantined "
+            f"for {target_date}",
+            flush=True,
+        )
+    return report
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
@@ -2459,6 +2482,7 @@ def main() -> None:
         futs = [ex.submit(process_match, m, all_files) for m in matches]
         for f in futs:
             f.result()
+    run_source_isolation()
 
 
 if __name__ == "__main__":
